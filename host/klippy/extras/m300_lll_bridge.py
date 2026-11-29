@@ -262,7 +262,7 @@ class LLLBridge:
         # Unloading is allowed without MDM presence. A disabled optional
         # feature does not alter the OEM/native material wizard.
         state=self.status()
-        if self.buffer is not None and self.buffer.enabled and (not state["online"] or self.buffer.fault):
+        if self.buffer is not None and (self.buffer.fault or (self.buffer.enabled and not state["online"])):
             raise self.printer.command_error("LLL buffer unavailable during material transport")
         if self.mdm is not None and self.mdm.enabled and phase in ("LOADING","PURGING"):
             if not state["online"] or state.get("mdm_present") is not True:

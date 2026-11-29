@@ -55,6 +55,10 @@ def merge_groups(before, names):
     if any(not isinstance(m, dict) or not isinstance(m.get('name'), str) for m in stored):
         raise ValueError('Unsupported Fluidd stored macros')
     available = {n.upper() for n in names}
+    # Only managed optional macros are removed when their cfg is disabled.
+    optional = {'M300_BUFFER_'+v for v in ('STATUS','ENABLE','DISABLE','STOP','RESET','FEED','RETRACT','LOAD','UNLOAD')}
+    optional |= {'M300_MDM_'+v for v in ('STATUS','ENABLE','DISABLE','RESET')}
+    stored[:] = [row for row in stored if row['name'].upper() not in optional - available]
     stored[:] = [row for row in stored if row['name'].upper()
                  not in RETIRED_LEVEL_MACROS - available]
     for old, new in MACRO_RENAMES.items():

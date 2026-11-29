@@ -255,6 +255,13 @@ def plan(root, config, *, organize_config=False, thermal_305105=False, qualified
         at = marker.start() if marker else len(text)
         text = text[:at] + addition + text[at:]
     desired[config] = text.encode()
+    # Canonical services own their parameters; remove only known identical or
+    # empty historical declarations in the operations include.
+    from m300_optional_config import clean_operations
+    service_cfg = config.parent/'m300_services.cfg'
+    operations_cfg = config.parent/'m300_operations.cfg'
+    if service_cfg in desired and operations_cfg in desired:
+        desired[operations_cfg], _ = clean_operations(desired[service_cfg], desired[operations_cfg])
     import m300_rc_ui
     m300_rc_ui.apply_to_plan(desired, config)
     if organize_config:

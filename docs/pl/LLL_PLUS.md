@@ -31,3 +31,14 @@ Potwierdzone fizycznie: standardowy MCU F072 przez USB, 8 wejść, TMC UART, nap
 Po aktualizacji hosta i web skrypt setup_fluidd.py --apply przywraca grupy zachowując obce ustawienia i tworząc kopię. W razie błędu raportuje FLUIDD_GROUPS_REPAIR_REQUIRED niezależnie od instalacji hosta. Ręczna naprawa w istniejącym checkout orange-pi: python3 M300_HOST/setup_fluidd.py --apply. Odświeżyć Fluidd.
 
 R1.1: dodano latched link epoch, 0,6 s filtr obecności MDM w druku, blokowanie równoległego ruchu ręcznego podczas startu/procedur, brak aktywnych przycisków po wyłączeniu automatyki, zachowanie plików sidecar w ścieżce dystrybucji. Testy policy: 4 testy jednostkowe uruchomione na kopii o SHA Git zgodnej z repozytorium. Runtime, pełna regresja M300 i testy sprzętowe nadal niepotwierdzone.
+
+## Aktualizacja R1.2 — uporządkowanie konfiguracji istniejącej drukarki
+
+Próbny instalator źródłowy, osobny checkout, nie używać aktualizatora produkcyjnego orange-pi do tego kandydata. Przed instalacją drukarka Ready, bez druku i ruchu, oba cele grzałek 0, diagnostyka USB zakończona. Nie trzeba flashować żadnego MCU.
+
+    git clone --branch codex/m300-lll-plus-r1 https://github.com/MarcinKowalik-AGH/Zortrax-m300-Klipper.git ~/m300-lll-r1
+    cd ~/m300-lll-r1
+    python3 install-lll-option.py --mode both
+    python3 install-lll-option.py --mode both --apply
+
+Warianty: none, buffer, mdm, both. Bez --apply tylko plan. Wariant none usuwa aktywne include opcji i zatrzymuje usługę pomocniczą. Instalator rozpoznaje trzy konkretne moduły bazowe v1.0.4 z orange-pi, odmawia nadpisania innych lokalnych wersji, zabezpiecza zmieniane pliki i próbuje wycofać zmiany, jeżeli sidecar lub M300 nie osiągnie Ready. Nie nadpisuje istniejących plików kalibracji, ustawień ani PID; usuwa wyłącznie sześć znanych duplikatów usług, gdy ich parametry są identyczne lub deklaracja w operations jest pusta. Tworzy osobny m300-lll.service. Wszystkie funkcje ruchu automatycznego pozostają nieuzbrojone, gate auto_qualified i motion_qualified domyślnie False. To instalacja do kontrolowanych prób, nie produkcyjne wydanie. Testy: cztery warianty planu na rzeczywistym lokalnym archiwum konfiguracyjnym, idempotencja, niezmienione 41 makr, zachowanie SAVE_CONFIG bajt w bajt. Żadne dane identyfikacyjne drukarki z archiwum nie są publikowane. Nie przeprowadzono uruchomienia instalatora systemd na drukarce ani pełnej regresji CI i kwalifikacji ruchu. Po zmianie ręcznych include w printer.cfg wykonać RESTART i setup_fluidd.py --apply, aby przywrócić podział makr.
