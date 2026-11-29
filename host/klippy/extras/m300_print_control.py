@@ -479,6 +479,8 @@ class M300PrintControl:
             ctx['flow_confirmed'] = False
 
     def cmd_RESUME(self,gcmd):
+        lll = self.printer.lookup_object('m300_lll_bridge', None)
+        if lll is not None:lll.guard_print()
         if self.context is None:raise self._error('no protected pause is available')
         if self.busy or self._material_busy():raise self._error('wait for the active procedure')
         self._guard(self.generation)
@@ -779,6 +781,8 @@ class M300PrintControl:
         return name
 
     def cmd_start(self,gcmd):
+        lll = self.printer.lookup_object('m300_lll_bridge', None)
+        if lll is not None:lll.guard_print()
         target=self._temperature_target(gcmd,'EXTRUDER_TEMP',self.hotend,
             self.hotend.get_temp(self.reactor.monotonic())[1],self.hotend.min_extrude_temp)
         if target <= 0.:

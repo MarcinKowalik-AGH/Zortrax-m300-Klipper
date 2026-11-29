@@ -529,8 +529,16 @@ class M300Menu:
         if page == 'material':
             return self.t('Material'), [(self.t('Back'), ('page', 'zortrax')),
                 (self.t('Unload the material'), ('native_gcode','M300_UNLOAD')),
-                (self.t('Load the material'), ('native_gcode','M300_LOAD'))]
+                (self.t('Load the material'), ('native_gcode','M300_LOAD'))] + self._lll_rows()
         raise self._error('unknown OEM section')
+
+    def _lll_rows(self):
+        rows = []
+        if self.printer.lookup_object('m300_lll_bridge buffer', None) is not None:
+            rows.append(('Filament buffer', ('page', 'lll_buffer')))
+        if self.printer.lookup_object('m300_lll_bridge mdm', None) is not None:
+            rows.append(('Filament sensor', ('page', 'lll_mdm')))
+        return rows
 
     def rows(self, now):
         ui = self._ui()
@@ -547,6 +555,31 @@ class M300Menu:
         if native and self.page in OEM_PAGES:
             title, rows = self.oem_rows(self.page)
             return title, self._notice(rows)
+        if native and self.page in ('lll_buffer', 'lll_mdm'):
+            kind = 'buffer' if self.page == 'lll_buffer' else 'mdm'
+            obj = self.printer.lookup_object('m300_lll_bridge ' + kind, None)
+            if obj is None:
+                return 'Filament options', back + [('Not installed', None)]
+            v = obj.get_status(now)
+            prefix = 'M300_BUFFER_' if kind == 'buffer' else 'M300_MDM_'
+            rows = back + [('Link: ' + ('OK' if v.get('online') else 'Offline'), None),
+                           ('Enabled: ' + ('Yes' if v.get('enabled') else 'No'), None),
+                           ('Disable / Stop', ('native_gcode', prefix+'DISABLE')),
+                           ('Enable', ('native_gcode', prefix+'ENABLE')),
+                           ('Reset fault', ('native_gcode', prefix+'RESET'))]
+            if kind == 'buffer':
+                rows += [('Load filament', ('native_gcode', 'M300_LOAD')),
+                         ('Unload filament', ('native_gcode', 'M300_UNLOAD')),
+                         ('Feed 10mm', ('native_gcode', 'M300_BUFFER_FEED LENGTH=10')),
+                         ('Retract 10mm', ('native_gcode', 'M300_BUFFER_RETRACT LENGTH=10')),
+                         ('Auto qualified: ' + str(bool(v.get('auto_qualified'))), None)]
+            else:
+                rows += [('Present: ' + str(v.get('mdm_present')), None),
+                         ('Edges: ' + str(v.get('edges', 0)), None),
+                         ('Motion monitor: ' + str(bool(v.get('motion_qualified'))), None)]
+            if v.get('option_fault') or v.get('fault'):
+                rows.append((self.clean(v.get('option_fault') or v.get('fault'), 80), None))
+            return ('Filament buffer' if kind == 'buffer' else 'Filament sensor'), self._notice(rows)
         if native and self.page == 'fan_test':
             return self._procedure_rows(self._service('m300_procedures'), now, back)
         if native:
@@ -751,7 +784,7 @@ class M300Menu:
                     ('Diagnostics', ('page', 'diagnostics'))]
                 if self.printer.lookup_object('m300_pad_mesh', None) is not None:
                     rows.insert(11, ('Bed mesh (25 points)', ('page', 'bed_mesh')))
-                return 'Klipper', self._notice(rows)
+                return 'Klipper', self._notice(rows + self._lll_rows())
             motion = self.printer.lookup_object('m300_motion', None)
             motion_rows = ([('XY gap >=5mm: CONFIRM', ('motion_xy_arm',)),
                             ('Home Y', ('motion_home_y',)),

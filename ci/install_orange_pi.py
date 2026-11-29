@@ -622,6 +622,15 @@ def rollback_web_source(backup, root):
     return verified_web_root(backup)
 
 
+def restore_macro_groups(host, config_directory):
+    # A UI database error must not roll back a verified host or web update.
+    try:
+        return json.loads(run(sys.executable, str(host/'setup_fluidd.py'), '--apply',
+                              '--config-directory', str(config_directory), capture=True))
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        return dict(status='FLUIDD_GROUPS_REPAIR_REQUIRED', reason=str(exc))
+
+
 def update_fluidd(args):
     run('sudo', '-v')
     config = run('sudo', 'nginx', '-T', capture=True)
@@ -644,7 +653,11 @@ def update_fluidd(args):
             source = rollback_web_source(args.restore_fluidd, root)
         backup = deploy_web(source, root, port=port, hosts=nginx_probe_hosts(config, port, root))
     status = 'RESTORED_M300_FLUIDD' if restoring else 'INSTALLED_M300_FLUIDD'
-    print(json.dumps(dict(status=status, fluidd_root=str(root),
+    try:
+        groups = restore_macro_groups(PACKAGE/'M300_HOST', Path(printer('/printer/info')['config_file']).parent)
+    except (OSError, ValueError, KeyError) as exc:
+        groups = dict(status='FLUIDD_GROUPS_REPAIR_REQUIRED', reason=str(exc))
+    print(json.dumps(dict(status=status, macro_groups=groups, fluidd_root=str(root),
                           fluidd_port=port, selection=selection, fluidd_http_verified=True,
                           fluidd_backup=str(backup) if backup else None, mcu_flashed=False)))
 
@@ -698,8 +711,9 @@ def main():
                 next_command='FIRMWARE_RESTART',mcu_flashed=False,mcu_reset=False,
                 host_update=plan['host_update'],host_receipt=host_receipt)))
             return
+        groups = restore_macro_groups(host, Path(info['config_file']).parent)
         print(json.dumps(dict(status='INSTALLED_M300_HOST', host_update=plan['host_update'],
-                              host_receipt=host_receipt, mcu_flashed=False)))
+                              host_receipt=host_receipt, macro_groups=groups, mcu_flashed=False)))
     except (ValueError, OSError, KeyError, IndexError, TypeError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f'M300 installation stopped: {exc}\n')
 

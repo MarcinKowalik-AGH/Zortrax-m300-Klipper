@@ -48,7 +48,8 @@ NAMES += ('m300_print_ui.py', 'm300_print_hold.py', 'm300_print_control.py', 'm3
 NAMES += ('m300_activity_graphics.py', 'm300_cartesian_graphics.py', 'm300_klipper_logo.py', 'm300_activity_sprites.json')
 NAMES += ('m300_menu_sprites.json', 'm300_temperature_policy.py', 'm300_release.py')
 NAMES += ('m300_errors.py', 'm300_error_codes.py', 'm300_error_codes.json')
-NAMES += ('m300_mcu_temperature.py',)
+NAMES += ('m300_mcu_temperature.py', 'm300_lll_policy.py', 'm300_lll_local.py', 'm300_lll_bridge.py')
+LLL_OPTIONAL_CONFIGS = ('m300_lll_common.cfg', 'm300_lll_buffer.cfg', 'm300_mdm.cfg')
 CONFIG_FILES = ('klipper_calibration.cfg', 'm300_operations.cfg')
 
 
@@ -191,6 +192,10 @@ def plan(root, config, *, organize_config=False, thermal_305105=False, qualified
         settings_data = (HERE / 'payload/m300_display.cfg').read_bytes()
     validate_settings(settings_data)
     desired[settings] = settings_data
+    for name in LLL_OPTIONAL_CONFIGS:
+        target = config.parent / name
+        if snapshot(target) is None:
+            desired[target] = (HERE / 'payload' / name).read_bytes()
     tree = profile.read_tree(config, read_text=read_config)
     if qualified_first_print_z:
         import m300_first_print_config

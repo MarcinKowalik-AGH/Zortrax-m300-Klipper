@@ -1,0 +1,31 @@
+# M300 + LLL PLUS / MDM — R1, kandydat do kwalifikacji
+
+Bazą jest v1.0.4, R16.19. Nie wymaga nowego firmware głównego MCU ani ponownego flashowania sprawdzonego F072. Zewnętrzny napęd ma osobną instancję Klippy z tym samym standardowym firmware USB. Jest to świadome oddzielenie: obecne zabezpieczenia M300 obserwują wszystkie silniki; zwykły manual_stepper w głównej instancji mógłby unieważniać pozycję lub kolidować ze wspólnym enable. Nie zmieniamy tych zabezpieczeń.
+
+## Pliki i opcje
+
+W głównym printer.cfg, przed SAVE_CONFIG (domyślnie wszystkie wyłączone):
+    # [include m300_lll_common.cfg]
+    # [include m300_lll_buffer.cfg]
+    # [include m300_mdm.cfg]
+
+Wspólny plik wymagany dla dowolnej opcji. Bufor i MDM mają niezależne sekcje, makra i wpisy OLED (Klipper i Zortrax/Material). Wyłączenie include usuwa opcję po RESTART. Runtime ENABLE/DISABLE nie wymaga zmiany cfg; po restarcie nie ma automatycznego uzbrojenia. MDM-only: w oddzielnej konfiguracji sidecar wyłączyć drive.cfg. Nie dodawać sidecar printer.cfg do głównego Klippera. Fluidd: zachować dwie grupy Klipper i ZORTRAX M300; nowe makra M300_* należą do ZORTRAX M300.
+
+## Standalone sidecar — próba kontrolowana, nie instalacja produkcyjna
+
+Po zweryfikowaniu źródła i testów skopiować m300_lll_policy.py i m300_lll_local.py do extras używanych przez osobną instancję. Utworzyć ~/lll-plus/run (mode 0700), skopiować host/lll-sidecar/{printer,drive}.cfg do osobnego katalogu; zamienić @SERIAL@ na rzeczywistą ścieżkę USB F072. Uruchomić osobną instancję z osobnymi -I, -a i -l: 
+    ~/klippy-env/bin/python ~/klipper/klippy/klippy.py ~/lll-plus/sidecar/printer.cfg -I ~/lll-plus/run/console -a ~/lll-plus/run/klippy.sock -l ~/lll-plus/run/klippy.log
+
+Nie uruchamiać razem z wcześniejszą diagnostyką tego samego portu. Dedykowaną usługę systemd dodać po przejściu prób. Główny Klippy łączy się z prywatnym Unix socket; brak heartbeat przez maks. 1 s zatrzymuje planowanie, pozostać może tylko jedna ograniczona porcja ruchu. Fizyczne odłączenie 24 V jest awaryjnym stopem.
+
+## Materiał
+
+Standardowe LOAD/UNLOAD/CHANGE, grzanie, potwierdzenia, parking, anulowanie, ochrona temperatur i ruchów pozostają własnością M300. Podczas WAIT_INSERT operator może podawać krótkimi odcinkami, a po dojściu do MDM wkłada filament do ekstrudera i potwierdza istniejący kreator. Po kwalifikacji AUTO bufor reaguje na Hall podczas LOADING/PURGING, UNLOADING i druku. Nie wstrzykuje E do drukarki. Po UNLOAD pozostały odcinek do szpuli wycofuje operator; długość PTFE i finalny automatyczny rewind nie są jeszcze zmierzone. MDM sprawdza obecność przed Start/Resume i załadunkiem; podczas rzeczywistego druku monitor ruchu porównuje przejścia enkodera z wykonanym netto E (po osobnej kwalifikacji). Błąd w druku prosi natywny PAUSE, nie wznawia automatycznie.
+
+## Stan kwalifikacji i bramki
+
+Potwierdzone fizycznie: standardowy MCU F072 przez USB, 8 wejść, TMC UART, napęd 150 mm / 150 mm (18.86, 50:17, 0.250 A). Niepotwierdzone: fizyczna kolejność stref Hall i właściwy kierunek reakcji, polaryzacja PB7 w każdej fazie, kierunki przycisków, mm/zbocze MDM i próg poślizgu, opóźnienie zatrzymania, maksymalny bezpieczny przepływ, zachowanie podczas START/PAUSE/RESUME/UNLOAD i utraty USB. Z tego powodu auto_qualified=False, buttons_enabled=False, motion_qualified=False. Manual max 20 mm przed kwalifikacją. Przed zmianą któregokolwiek gate na True przeprowadzić testy z bezpiecznym, zamontowanym układem, bez aktywnego wydruku. W szczególności sprawdzić, czy bufor rzeczywiście wypełnia luz w kierunku, który wynika ze stref; sprawdzić zapas mechaniczny przy jednej porcji i utracie linku; wymusić odłączenie USB, brak filamentu i zacięcie; policzyć zbocza na 150 mm; sprawdzić opcje wyłączone i MDM-only. Nie publikować jako wydanie VERIFIED przed testami kodu, Klippy i sprzętu. To kandydat R1, nie release.
+
+## Fluidd
+
+Po aktualizacji hosta i web skrypt setup_fluidd.py --apply przywraca grupy zachowując obce ustawienia i tworząc kopię. W razie błędu raportuje FLUIDD_GROUPS_REPAIR_REQUIRED niezależnie od instalacji hosta. Ręczna naprawa w istniejącym checkout orange-pi: python3 M300_HOST/setup_fluidd.py --apply. Odświeżyć Fluidd.

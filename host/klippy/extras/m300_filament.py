@@ -422,6 +422,9 @@ class M300Filament:
             return temperatures
         self._check_owner()
         self._sensor(transport and self.machine.state in ('LOADING', 'PURGING'))
+        lll = self.printer.lookup_object('m300_lll_bridge', None)
+        if transport and lll is not None:
+            lll.guard_material(self.machine.state)
         measured, actual_target = temperatures['hotend']
         if (self._expected_target is not None and self.machine.state != 'CANCELLING'
                 and actual_target != self._expected_target):

@@ -141,6 +141,9 @@ def main():
     shutil.copy2(ROOT/'host/config/m300_camera.conf',first/'m300_camera.conf')
     shutil.copy2(ROOT/'host/config/m300_host_temperature.cfg',first/'m300_host_temperature.cfg')
     shutil.copy2(ROOT/'host/config/m300_mcu_temperature.cfg',first/'m300_mcu_temperature.cfg')
+    for name in ('m300_lll_common.cfg','m300_lll_buffer.cfg','m300_mdm.cfg'):
+        shutil.copy2(ROOT/'host/config'/name,first/name)
+    shutil.copytree(ROOT/'host/lll-sidecar',release/'LLL_SIDECAR')
     shutil.copy2(ROOT/'ci/read_host_temperatures.py',release/'read-host-temperatures.py')
     shutil.copy2(ROOT/'ci/install_camera.py',release/'install-camera.py')
     for language in ('en', 'pl'):

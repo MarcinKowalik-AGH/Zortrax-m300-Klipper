@@ -112,7 +112,8 @@ def render_config(package, dest, data, serial, baud, machine):
         (dest/output).write_text(text)
     for name in ('m300_operations.cfg', 'klipper_calibration.cfg', 'm300_display.cfg'):
         shutil.copy2(host/'payload'/name, dest/name)
-    for name in ('m300_camera.conf', 'm300_host_temperature.cfg', 'm300_mcu_temperature.cfg'):
+    for name in ('m300_camera.conf', 'm300_host_temperature.cfg', 'm300_mcu_temperature.cfg',
+                 'm300_lll_common.cfg', 'm300_lll_buffer.cfg', 'm300_mdm.cfg'):
         optional = package/'FIRST_INSTALL'/name
         if optional.is_file() and not (data/'config'/name).exists():
             shutil.copy2(optional, dest/name)
@@ -309,6 +310,11 @@ def main(argv=None):
                                        fluidd_port=fluidd_port,
                                        web_hosts=deploy.nginx_probe_hosts(nginx_config,fluidd_port,web)))
             plan['status']='INSTALLED_FIRST_M300_CHECK_READY'
+            try:
+                deploy.wait_ready()
+                plan['macro_groups']=deploy.restore_macro_groups(PACKAGE/'M300_HOST',data/'config')
+            except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+                plan['macro_groups']=dict(status='FLUIDD_GROUPS_REPAIR_REQUIRED', reason=str(exc))
         print(json.dumps(plan,indent=2))
     except (ValueError,OSError,KeyError,subprocess.CalledProcessError,subprocess.TimeoutExpired) as exc:
         parser.exit(1,'M300 first install stopped: '+str(exc)+'\n')
