@@ -22,6 +22,7 @@ ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT/'host/update_template'))
 import m300_optional_config as layout
 from m300_lll_runtime_patch import PATCHES, patch_runtime
+from m300_reconnect_config import lifecycle_plan, check_constants, LIFECYCLE_BLOB
 
 MODULES=(*PATCHES,'m300_lll_policy.py','m300_lll_local.py','m300_lll_bridge.py')
 UNIT=Path('/etc/systemd/system/m300-lll.service')
@@ -180,41 +181,31 @@ def startup_diagnostics(deploy, info):
 
 
 def wait_main(deploy, info, *, allow_operator_restart=False):
-    """Wait for a new main process; no automatic reset of a latched MCU.
-
-    If the known native get_config refusal occurs, an operator may explicitly
-    issue FIRMWARE_RESTART after reading the guard reason. The sidecar stays
-    unarmed. No motion is authorized by this installer.
+    """Allow the official lifecycle's one-shot internal restart to complete.
+    
+    Never accept Moonraker's cached state from the stopped host, and never
+    issue a direct FIRMWARE_RESTART or prompt to clear an unknown guard.
     """
-    deadline=time.monotonic()+45.
+    deadline=time.monotonic()+60.
     reason='No response'
-    offered=False
+    last_life={}
     while time.monotonic()<deadline:
         try:
             current=deploy.printer('/printer/info')
-            state=current.get('state');reason=current.get('state_message') or state
-            if state=='ready':return
-            if state in ('error','shutdown') and not offered:
-                diag=startup_diagnostics(deploy,info)
-                print(json.dumps(dict(status='M300_STARTUP_DIAGNOSTICS',**diag),indent=2),flush=True)
-                if (allow_operator_restart and sys.stdin.isatty()
-                        and "Can not update MCU 'mcu' config as it is shutdown" in str(reason)):
-                    offered=True
-                    print('Main MCU is latched. No automatic reset was sent. Review the current guard reason above.\n'
-                          'Only if this is a known previous-host/heartbeat shutdown and hardware is safe, '
-                          'issue FIRMWARE_RESTART in Fluidd, then press Enter here.\n'
-                          'For any unexplained hardware fault or to abort, type ABORT and press Enter.',flush=True)
-                    answer=input('Operator restart performed [Enter / ABORT]: ').strip().upper()
-                    if answer:raise ValueError('Operator aborted; '+str(reason))
-                    deadline=time.monotonic()+45.
-                else:
-                    raise ValueError('Main Klipper startup refused: '+str(reason))
-            elif offered and state in ('error','shutdown'):
-                # Give the explicit operator restart time to transition, but
-                # never send a second reset or silently accept shutdown.
-                pass
-        except (URLError,TimeoutError) as exc:reason=str(exc)
+            pid=int(run('systemctl','show','-p','MainPID','--value','klipper.service',capture=True).stdout.strip() or 0)
+            if pid>0 and current.get('process_id')==pid:
+                reason=current.get('state_message') or current.get('state')
+                if current.get('state')=='ready':return
+                try:
+                    last_life=deploy.printer('/printer/objects/query?m300_lifecycle')['status'].get('m300_lifecycle',{}).get('startup_reconnect',{})
+                except (OSError,ValueError,KeyError):
+                    pass
+                if last_life.get('decision')=='HARDWARE_OR_EXPLICIT_SHUTDOWN_REQUIRES_OPERATOR':
+                    break
+        except (OSError,ValueError,KeyError,subprocess.CalledProcessError) as exc:
+            reason=str(exc)
         time.sleep(1.)
+    print(json.dumps(dict(status='M300_STARTUP_DIAGNOSTICS',startup_reconnect=last_life,**startup_diagnostics(deploy,info)),indent=2),flush=True)
     raise ValueError('Main Klipper did not reach Ready: '+str(reason))
 
 
@@ -246,6 +237,12 @@ def main(argv=None):
     if not root.is_relative_to(home) or not config.is_relative_to(home):raise ValueError('Unexpected host/config path')
     python=home/'klippy-env/bin/python'
     if not python.is_file():raise ValueError('Klipper Python environment is missing')
+    _,_,needs_lifecycle=lifecycle_plan(config,read)
+    if needs_lifecycle:
+        raise ValueError('Missing M300 startup lifecycle. Run python3 repair-m300-reconnect.py --apply first.')
+    if blob(read(root/'klippy/extras/m300_lifecycle.py'))!=LIFECYCLE_BLOB:
+        raise ValueError('Unsupported installed M300 lifecycle')
+    check_constants(deploy.printer('/printer/objects/query?mcu=mcu_constants')['status']['mcu']['mcu_constants'])
     desired,report=config_plan(config,a.mode)
     runtime_hooks=[]
     for name in MODULES:
