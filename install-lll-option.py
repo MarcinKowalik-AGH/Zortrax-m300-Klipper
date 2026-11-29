@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import pwd
+from urllib.error import URLError
 
 ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT/'host/update_template'))
@@ -159,6 +160,64 @@ def set_unit(data):
     run('sudo','systemctl','daemon-reload')
 
 
+def startup_diagnostics(deploy, info):
+    """Capture the exact current-session error before rollback replaces it."""
+    result={}
+    try:
+        current=deploy.printer('/printer/info')
+        result['state']=current.get('state')
+        result['state_message']=current.get('state_message')
+    except (OSError,ValueError,KeyError) as exc:
+        result['state_query_error']=str(exc)
+    try:
+        with Path(info['log_file']).open('rb') as f:
+            f.seek(0,2);f.seek(max(0,f.tell()-512*1024))
+            lines=f.read().decode(errors='replace').rsplit('Start printer at ',1)[-1].splitlines()
+        keys=('shutdown','M300_HOST_START','M300_LATCHED_GUARD','guard fault','Traceback', 'Error configuring','MCU error','mcu_identify')
+        result['startup_log']=[l for l in lines if any(k.lower() in l.lower() for k in keys)][-35:]
+    except (OSError,KeyError) as exc:result['log_error']=str(exc)
+    return result
+
+
+def wait_main(deploy, info, *, allow_operator_restart=False):
+    """Wait for a new main process; no automatic reset of a latched MCU.
+
+    If the known native get_config refusal occurs, an operator may explicitly
+    issue FIRMWARE_RESTART after reading the guard reason. The sidecar stays
+    unarmed. No motion is authorized by this installer.
+    """
+    deadline=time.monotonic()+45.
+    reason='No response'
+    offered=False
+    while time.monotonic()<deadline:
+        try:
+            current=deploy.printer('/printer/info')
+            state=current.get('state');reason=current.get('state_message') or state
+            if state=='ready':return
+            if state in ('error','shutdown') and not offered:
+                diag=startup_diagnostics(deploy,info)
+                print(json.dumps(dict(status='M300_STARTUP_DIAGNOSTICS',**diag),indent=2),flush=True)
+                if (allow_operator_restart and sys.stdin.isatty()
+                        and "Can not update MCU 'mcu' config as it is shutdown" in str(reason)):
+                    offered=True
+                    print('Main MCU is latched. No automatic reset was sent. Review the current guard reason above.\n'
+                          'Only if this is a known previous-host/heartbeat shutdown and hardware is safe, '
+                          'issue FIRMWARE_RESTART in Fluidd, then press Enter here.\n'
+                          'For any unexplained hardware fault or to abort, type ABORT and press Enter.',flush=True)
+                    answer=input('Operator restart performed [Enter / ABORT]: ').strip().upper()
+                    if answer:raise ValueError('Operator aborted; '+str(reason))
+                    deadline=time.monotonic()+45.
+                else:
+                    raise ValueError('Main Klipper startup refused: '+str(reason))
+            elif offered and state in ('error','shutdown'):
+                # Give the explicit operator restart time to transition, but
+                # never send a second reset or silently accept shutdown.
+                pass
+        except (URLError,TimeoutError) as exc:reason=str(exc)
+        time.sleep(1.)
+    raise ValueError('Main Klipper did not reach Ready: '+str(reason))
+
+
 def active(name):return run('systemctl','is-active','--quiet',name,check=False).returncode==0
 
 
@@ -230,13 +289,21 @@ def main(argv=None):
     receipt=backup/'before.json'
     receipt.write_text(json.dumps(dict(files=[dict(path=str(k),before=None if originals[k] is None else base64.b64encode(originals[k]).decode(),after_sha256=hashlib.sha256(v).hexdigest()) for k,v in changes.items()],unit=None if before_unit is None else base64.b64encode(before_unit).decode(),unit_active=old_active,unit_enabled=old_enabled),indent=2));receipt.chmod(0o600)
     written=[];main_stopped=False;unit_changed=False
+    # The optional-only modules and sidecar configuration are not used by
+    # the current main process until its configuration is restarted. Stage
+    # and verify them while the main MCU still receives its heartbeat.
+    optional_paths={root/'klippy/extras'/n for n in MODULES if n not in PATCHES}
+    optional_paths.update((side/'printer.cfg',side/'drive.cfg'))
+    def write_group(auxiliary):
+        for k,v in changes.items():
+            if (k in optional_paths)!=auxiliary:continue
+            if old(k)!=originals[k]:raise ValueError('File changed since plan: '+str(k))
+            atomic(k,v);written.append(k)
     try:
         if old_active:run('sudo','systemctl','stop','m300-lll.service')
         if port is not None and run('fuser','-s',port,check=False).returncode==0:raise ValueError('LLL USB still busy')
-        deploy.require_idle();run('sudo','systemctl','stop','klipper.service');main_stopped=True
-        for k,v in changes.items():
-            if old(k)!=originals[k]:raise ValueError('File changed since plan: '+str(k))
-            atomic(k,v);written.append(k)
+        deploy.require_idle()
+        write_group(True)
         if a.mode!='none':
             sock.mkdir(parents=True,exist_ok=True,mode=0o700)
             if sock.is_symlink() or sock.stat().st_uid!=os.getuid():raise ValueError('Unsafe sidecar socket directory')
@@ -245,10 +312,21 @@ def main(argv=None):
             run('sudo','systemctl','enable','--now','m300-lll.service')
             state=wait_sidecar(sock/'klippy.sock')
             if bool(state.get('drive_present'))!=(a.mode in ('buffer','both')):raise ValueError('Unexpected sidecar drive mode')
+            if state.get('auto') or state.get('armed') or state.get('busy'):
+                raise ValueError('Sidecar must be disarmed before main update')
+            print('LLL_SIDECAR_READY_MAIN_STILL_RUNNING',flush=True)
         elif before_unit is not None:run('sudo','systemctl','disable','--now','m300-lll.service')
-        run('sudo','systemctl','start','klipper.service');deploy.wait_ready()
+        # Only now stop the main service. No sidecar startup or USB wait is
+        # allowed inside this main-MCU heartbeat interruption.
+        deploy.require_idle()
+        run('sudo','systemctl','stop','klipper.service');main_stopped=True
+        write_group(False)
+        run('sudo','systemctl','start','klipper.service')
+        wait_main(deploy,info,allow_operator_restart=True)
         groups=deploy.restore_macro_groups(ROOT/'host/update_template',config.parent)
     except BaseException:
+        if main_stopped:
+            print(json.dumps(dict(status='MAIN_STARTUP_BEFORE_ROLLBACK',**startup_diagnostics(deploy,info)),indent=2),flush=True)
         print('LLL trial failed; rollback: '+str(receipt),file=sys.stderr)
         if main_stopped:
             run('sudo','systemctl','stop','klipper.service',check=False)
@@ -259,7 +337,13 @@ def main(argv=None):
         if before_unit is not None:
             if old_enabled:run('sudo','systemctl','enable','m300-lll.service')
             if old_active:run('sudo','systemctl','start','m300-lll.service')
-        if main_stopped:run('sudo','systemctl','start','klipper.service')
+        if main_stopped:
+            run('sudo','systemctl','start','klipper.service')
+            try:
+                wait_main(deploy,info,allow_operator_restart=False)
+                print('ROLLBACK_MAIN_READY',flush=True)
+            except Exception as exc:
+                print('ROLLBACK_FILES_RESTORED_MAIN_NOT_READY: '+str(exc),file=sys.stderr,flush=True)
         raise
     print(json.dumps(dict(status='INSTALLED_LLL_TRIAL',mode=a.mode,backup=str(receipt),macro_groups=groups,
                           mcu_flashed=False,automatic_motion_armed=False),indent=2))
