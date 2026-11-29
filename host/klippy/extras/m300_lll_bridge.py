@@ -19,6 +19,8 @@ class LLLBridge:
         self.done = threading.Event()
         self.snapshot = {}
         self.updated = 0.
+        self.link_epoch = 0
+        self.manual_until = 0.
         self.io_error = "Not connected"
         self.command_error = ""
         self.pending = None
@@ -28,6 +30,8 @@ class LLLBridge:
         self.buffer = self.mdm = None
         self.window = MotionWindow()
         self.pausing = False
+        self.pause_retry_after = 0.
+        self.mdm_absent_since = None
         self.ready = False
         self.timer = self.reactor.register_timer(self._tick)
         self.printer.register_event_handler("klippy:ready", self._ready)
@@ -97,6 +101,7 @@ class LLLBridge:
             except (OSError,ValueError,KeyError,TypeError) as exc:
                 with self.lock:
                     self.io_error=str(exc)
+                    self.link_epoch+=1
                     self.pending=None
                     self.inflight=False
                     self.desired=("OFF",False)
@@ -109,7 +114,8 @@ class LLLBridge:
             state=dict(self.snapshot)
             online=bool(not self.io_error and self.updated and time.monotonic()-self.updated<1.)
             state.update(online=online,link_error=self.io_error,
-                         command_error=self.command_error,pending=bool(self.pending or self.inflight))
+                         command_error=self.command_error,pending=bool(self.pending or self.inflight),
+                         link_epoch=self.link_epoch)
         return state
 
     def request(self,script,stop=False):
@@ -124,6 +130,16 @@ class LLLBridge:
                 raise self.printer.command_error("LLL: auxiliary connection unavailable")
             self.command_error=""
             self.pending=script
+            if script.startswith('LLL_MANUAL '):
+                # Prevent a native procedure from racing an in-flight command.
+                self.manual_until=time.monotonic()+3.
+
+    def manual_busy(self, state):
+        if self.buffer is None:
+            return False
+        if state['online']:
+            return bool(state.get('pending') or (state.get('busy') and state.get('mode') in ('IDLE','INSERT')))
+        return time.monotonic()<self.manual_until
 
     def _owners(self,now):
         stats=self.printer.lookup_object("print_stats",None)
@@ -151,15 +167,19 @@ class LLLBridge:
                 owner=self.printer.lookup_object(name,None)
                 if owner is not None:
                     busy=getattr(owner,"is_busy",None)
-                    if callable(busy) and busy() or getattr(owner,"busy",False) or getattr(getattr(owner,"machine",None),"active",False):
+                    flag=getattr(owner,'busy',False)
+                    if (callable(busy) and busy() or (flag() if callable(flag) else bool(flag))
+                            or getattr(getattr(owner,"machine",None),"active",False)):
                         mode="OFF"
                         break
         return mode,active,control
 
     def _pause(self,reason):
-        if self.pausing:
+        now=self.reactor.monotonic()
+        if self.pausing or now<self.pause_retry_after:
             return
         self.pausing=True
+        self.pause_retry_after=now+2.
         def perform(now):
             try:
                 mode,active,control=self._owners(now)
@@ -181,24 +201,30 @@ class LLLBridge:
             self.mode=mode
             buffer,mdm=self.buffer,self.mdm
             if buffer is not None and buffer.enabled:
-                if not state["online"] or state.get("fault") or not state.get("auto_qualified"):
+                if (not state["online"] or state.get("fault") or not state.get("auto_qualified")
+                        or state['link_epoch']!=buffer.armed_epoch):
                     buffer.fault=state.get("fault") or "Buffer link/qualification lost"
                     buffer.enabled=False
             if mdm is not None and mdm.enabled:
-                if not state["online"]:
+                if not state["online"] or state['link_epoch']!=mdm.armed_epoch:
                     mdm.fault="MDM link lost"
+                    self.mdm_absent_since=None
                 elif active and not (control is not None and control.busy):
                     if state.get("mdm_present") is not True:
-                        mdm.fault="Filament absent at MDM"
-                    elif mdm.motion_qualified:
-                        pos=self.extruder.find_past_position(self.main_mcu.estimated_print_time(now))
-                        if self.window.observe(True,pos,state["edges"],mdm.detection_length):
-                            mdm.fault="No MDM motion during forward extrusion"
+                        if self.mdm_absent_since is None:self.mdm_absent_since=now
+                        if now-self.mdm_absent_since>=.6:mdm.fault="Filament absent at MDM"
                     else:
-                        self.window.clear()
+                        self.mdm_absent_since=None
+                        if mdm.motion_qualified:
+                            pos=self.extruder.find_past_position(self.main_mcu.estimated_print_time(now))
+                            if self.window.observe(True,pos,state["edges"],mdm.detection_length):
+                                mdm.fault="No MDM motion during forward extrusion"
+                        else:self.window.clear()
                 else:
+                    self.mdm_absent_since=None
                     self.window.clear()
             else:
+                self.mdm_absent_since=None
                 self.window.clear()
             fault=next((x.fault for x in (buffer,mdm) if x is not None and x.fault),"")
             if fault and active and control is not None and not control.busy:
@@ -220,6 +246,8 @@ class LLLBridge:
 
     def guard_print(self):
         state=self.status()
+        if self.manual_busy(state):
+            raise self.printer.command_error('Wait for manual buffer motion to stop')
         for option in (self.buffer,self.mdm):
             if option is not None and option.fault:
                 raise self.printer.command_error("LLL/MDM: "+option.fault+"; clear or disable explicitly")
@@ -239,7 +267,7 @@ class LLLBridge:
         if self.mdm is not None and self.mdm.enabled and phase in ("LOADING","PURGING"):
             if not state["online"] or state.get("mdm_present") is not True:
                 raise self.printer.command_error("MDM: filament must reach sensor before confirming load")
-        if state.get("busy") and phase in ("LOADING","UNLOADING","PURGING") and not (self.buffer and self.buffer.enabled):
+        if phase in ("LOADING","UNLOADING","PURGING") and self.manual_busy(state):
             raise self.printer.command_error("Wait for manual buffer motion to stop")
 
     def get_status(self,now):
@@ -254,6 +282,7 @@ class Option:
         self.bridge=self.printer.load_object(config,"m300_lll_bridge")
         self.kind=kind
         self.enabled=False  # always explicit arming after restart
+        self.armed_epoch=None
         self.fault=""
         self.motion_qualified=False
         self.detection_length=15.
@@ -277,6 +306,7 @@ class Option:
         if self.kind=="buffer" and (not state.get("drive_present") or not state.get("auto_qualified") or state.get("fault")):
             raise gcmd.error("LLL AUTO not qualified; manual tests remain available")
         self.enabled=True
+        self.armed_epoch=state['link_epoch']
         self.bridge.window.clear()
         gcmd.respond_info(self.kind+" enabled")
 
@@ -304,7 +334,7 @@ class Option:
         mode,active,_=self.bridge._owners(self.bridge.reactor.monotonic())
         distance=gcmd.get_float("LENGTH",10.,above=0.,maxval=150.)*sign
         limit=150. if state.get("auto_qualified") else 20.
-        if (active or self.fault or not state["online"] or state.get("fault")
+        if (active or self.fault or not state["online"] or state.get("fault") or not state.get('drive_present')
                 or state.get("busy") or not manual_allowed(mode,distance,limit)):
             raise gcmd.error("LLL: bounded manual feed only while idle or waiting for insertion")
         self.bridge.request("LLL_MANUAL DISTANCE=%.6f"%distance)

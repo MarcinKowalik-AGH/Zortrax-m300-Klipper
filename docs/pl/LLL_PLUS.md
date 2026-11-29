@@ -29,3 +29,5 @@ Potwierdzone fizycznie: standardowy MCU F072 przez USB, 8 wejść, TMC UART, nap
 ## Fluidd
 
 Po aktualizacji hosta i web skrypt setup_fluidd.py --apply przywraca grupy zachowując obce ustawienia i tworząc kopię. W razie błędu raportuje FLUIDD_GROUPS_REPAIR_REQUIRED niezależnie od instalacji hosta. Ręczna naprawa w istniejącym checkout orange-pi: python3 M300_HOST/setup_fluidd.py --apply. Odświeżyć Fluidd.
+
+R1.1: dodano latched link epoch, 0,6 s filtr obecności MDM w druku, blokowanie równoległego ruchu ręcznego podczas startu/procedur, brak aktywnych przycisków po wyłączeniu automatyki, zachowanie plików sidecar w ścieżce dystrybucji. Testy policy: 4 testy jednostkowe uruchomione na kopii o SHA Git zgodnej z repozytorium. Runtime, pełna regresja M300 i testy sprzętowe nadal niepotwierdzone.

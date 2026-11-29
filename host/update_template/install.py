@@ -238,6 +238,11 @@ def plan(root, config, *, organize_config=False, thermal_305105=False, qualified
                    if section.lower().startswith('include ')):
             additions.append('[include ' + name + ']\n')
     text = desired[config].decode()
+    if 'm300_lll_common.cfg' not in text and 'm300_lll_buffer.cfg' not in text and 'm300_mdm.cfg' not in text:
+        additions.append('# Optional LLL PLUS and MDM: enable only after qualification\n'
+                         '# [include m300_lll_common.cfg]\n'
+                         '# [include m300_lll_buffer.cfg]\n'
+                         '# [include m300_mdm.cfg]\n')
     if not already_included(config, settings, read_text=read_config):
         additions.append('[include m300_display.cfg]\n')
     if 'm300_motion' in existing and 'idle_timeout' not in existing:

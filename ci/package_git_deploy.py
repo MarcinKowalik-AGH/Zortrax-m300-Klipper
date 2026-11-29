@@ -39,6 +39,8 @@ def package(release, output, commit):
                  'THIRD_PARTY_NOTICES.md'):
         shutil.copy2(release / name, output / name)
     shutil.copytree(release/'FIRST_INSTALL',output/'FIRST_INSTALL')
+    if (release/'LLL_SIDECAR').is_dir():
+        shutil.copytree(release/'LLL_SIDECAR',output/'LLL_SIDECAR')
     (output / 'README.md').write_text(
         '# M300 Classic ' + provenance['distribution_version'] + ' — Orange Pi\n\n'
         '![Fluidd with USB camera, Host/MCU thermal graphs and live OLED](M300_OVERVIEW.png)\n\n'

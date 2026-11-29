@@ -131,10 +131,10 @@ def compose_package(base_archive, current, directory):
     if (latest.get('model') != 'M300_CLASSIC' or latest.get('release_stage') != 'VERIFIED'
             or latest.get('upstream_commit') != base.get('upstream_commit')):
         raise ValueError('The deployment requires a different verified Klipper core')
-    for name in ('M300_HOST','FIRST_INSTALL','MCU'):
-        shutil.rmtree(package/name)
+    for name in ('M300_HOST','FIRST_INSTALL','MCU','LLL_SIDECAR'):
+        if (package/name).is_dir():shutil.rmtree(package/name)
     for name in files:
-        if (name.startswith(('M300_HOST/','FIRST_INSTALL/','MCU/'))
+        if (name.startswith(('M300_HOST/','FIRST_INSTALL/','MCU/','LLL_SIDECAR/'))
                 or name in ('install-fresh.py','install-new-host.py','install-orange-pi.py',
                             'install-camera.py','CAMERA_PL.md','CAMERA_EN.md',
                             'read-host-temperatures.py','HOST_TEMPERATURE_PL.md','HOST_TEMPERATURE_EN.md',

@@ -577,8 +577,8 @@ class M300Menu:
                 rows += [('Present: ' + str(v.get('mdm_present')), None),
                          ('Edges: ' + str(v.get('edges', 0)), None),
                          ('Motion monitor: ' + str(bool(v.get('motion_qualified'))), None)]
-            if v.get('option_fault') or v.get('fault'):
-                rows.append((self.clean(v.get('option_fault') or v.get('fault'), 80), None))
+            if v.get('option_fault') or v.get('fault') or v.get('command_error'):
+                rows.append((self.clean(v.get('option_fault') or v.get('fault') or v.get('command_error'), 80), None))
             return ('Filament buffer' if kind == 'buffer' else 'Filament sensor'), self._notice(rows)
         if native and self.page == 'fan_test':
             return self._procedure_rows(self._service('m300_procedures'), now, back)

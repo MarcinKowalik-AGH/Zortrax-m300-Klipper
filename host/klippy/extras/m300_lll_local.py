@@ -36,7 +36,7 @@ class LLLLocal:
         self.mask = None
         self.edges = 0
         self.mode = "OFF"
-        self.auto = False
+        self.auto = self.armed = False
         self.ready = self.motor_on = False
         self.deadline = 0.
         self.end = 0.
@@ -64,7 +64,7 @@ class LLLLocal:
         self.reactor.update_timer(self.timer, self.reactor.NOW)
 
     def _shutdown(self, *args):
-        self.ready = self.auto = False
+        self.ready = self.auto = self.armed = False
         self.remaining = 0.
         self.mode = "OFF"
         self.reactor.update_timer(self.timer, self.reactor.NEVER)
@@ -79,7 +79,7 @@ class LLLLocal:
         self.last_transition = now
         if old is not None and bit(old, "PB10") != bit(mask, "PB10"):
             self.edges += 1
-        if (old is not None and self.buttons_enabled and self.mode in MANUAL_MODES
+        if (old is not None and self.buttons_enabled and self.armed and self.mode in MANUAL_MODES
                 and now < self.deadline and not self.remaining and not self.motor_on and not self.fault):
             for pin in ("PB12", "PB13"):
                 if bit(old, pin) and not bit(mask, pin):
@@ -90,12 +90,12 @@ class LLLLocal:
 
     def _latch(self, reason):
         self.fault = str(reason)
-        self.auto = False
+        self.auto = self.armed = False
         self.remaining = 0.
         self.previous_demand = 0
 
     def _stop(self):
-        self.auto = False
+        self.auto = self.armed = False
         self.remaining = 0.
         self.previous_demand = 0
         self.correction = 0.
@@ -111,7 +111,8 @@ class LLLLocal:
             self.correction = 0.
         self.mode = mode
         self.deadline = self.reactor.monotonic() + self.lease_timeout
-        self.auto = bool(armed and self.auto_qualified and not self.fault and mode in AUTO_MODES)
+        self.armed = bool(armed and self.auto_qualified and not self.fault)
+        self.auto = bool(self.armed and mode in AUTO_MODES)
         if mode == "OFF":
             self._stop()
 
@@ -135,7 +136,11 @@ class LLLLocal:
             raise gcmd.error("Stop LLL before clearing a fault")
         if self.mask is None:
             raise gcmd.error("LLL input snapshot is not initialized")
-        demand(self.mask, self.feed_hall, self.center_hall, self.retract_hall)
+        if self.auto_qualified:
+            try:
+                demand(self.mask, self.feed_hall, self.center_hall, self.retract_hall)
+            except ValueError as exc:
+                raise gcmd.error(str(exc))
         self._stop()
         self.fault = ""
         self.last_command = "RESET"
@@ -154,15 +159,20 @@ class LLLLocal:
                 return now + .05  # never queue a second outstanding move
             amount = 0.
             if self.mask is not None and not self.fault:
-                direction = demand(self.mask, self.feed_hall, self.center_hall,
-                                   self.retract_hall, self.previous_demand)
+                direction = 0
+                if self.auto_qualified:
+                    try:
+                        direction = demand(self.mask, self.feed_hall, self.center_hall,
+                                           self.retract_hall, self.previous_demand)
+                    except ValueError as exc:
+                        self._latch(exc)
                 if self.remaining and self.mode in MANUAL_MODES:
                     if self.auto_qualified and ((self.remaining > 0 and bit(self.mask, self.retract_hall))
                                                or (self.remaining < 0 and bit(self.mask, self.feed_hall))):
                         self._latch("Manual travel reached opposing Hall limit")
                     else:
                         amount = bounded_step(self.remaining, self.chunk)
-                elif self.auto and self.mode in AUTO_MODES:
+                elif self.auto and not self.fault and self.mode in AUTO_MODES:
                     if self._present("PB7", self.buffer_active_low) is not True:
                         direction = 0  # no blind drive without filament
                     if self.mode == "LOAD" and direction < 0 or self.mode == "UNLOAD" and direction > 0:
@@ -204,7 +214,7 @@ class LLLLocal:
     def get_status(self, now):
         return dict(ready=self.ready and not self.printer.is_shutdown(),
                     drive_present=self.stepper is not None, mode=self.mode,
-                    auto=self.auto, auto_qualified=self.auto_qualified,
+                    auto=self.auto, armed=self.armed, auto_qualified=self.auto_qualified,
                     mask=self.mask, pins={p: bit(self.mask,p) for p in BIT_PINS},
                     mdm_present=self._present("PA4",self.mdm_active_low),
                     buffer_present=self._present("PB7",self.buffer_active_low),
