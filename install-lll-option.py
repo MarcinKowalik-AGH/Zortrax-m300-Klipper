@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Opt-in R1 trial installer for the native M300 v1.0.4 host. No MCU flashing."""
+"""Opt-in R1 trial installer for native M300 hosts. No MCU flashing."""
 import argparse
 import base64
 import hashlib
@@ -20,13 +20,9 @@ import pwd
 ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT/'host/update_template'))
 import m300_optional_config as layout
+from m300_lll_runtime_patch import PATCHES, patch_runtime
 
-BASELINES={
-    'm300_menu.py':'a0f0fc6cf6a7edd1899df0ed71787026ad262b26',
-    'm300_filament.py':'bf52a44bf7bd547caf111b751220b5a87797b0ce',
-    'm300_print_control.py':'bd65adf505649c0abe1e6fe64881db20aaf39a49',
-}
-MODULES=(*BASELINES,'m300_lll_policy.py','m300_lll_local.py','m300_lll_bridge.py')
+MODULES=(*PATCHES,'m300_lll_policy.py','m300_lll_local.py','m300_lll_bridge.py')
 UNIT=Path('/etc/systemd/system/m300-lll.service')
 MARKER='# Managed by M300 LLL trial installer\n'
 
@@ -192,14 +188,16 @@ def main(argv=None):
     python=home/'klippy-env/bin/python'
     if not python.is_file():raise ValueError('Klipper Python environment is missing')
     desired,report=config_plan(config,a.mode)
+    runtime_hooks=[]
     for name in MODULES:
-        source=read(ROOT/'host/klippy/extras'/name);compile(source,name,'exec')
         target=root/'klippy/extras'/name;installed=old(target)
-        if name in BASELINES:
-            if installed!=source and (installed is None or blob(installed)!=BASELINES[name]):
-                raise ValueError('Unknown installed runtime '+name+'; refusing to overwrite')
-        elif installed is not None and installed!=source:
-            raise ValueError('Unknown installed optional runtime '+name+'; refusing to overwrite')
+        if name in PATCHES:
+            source,hook_report=patch_runtime(name,installed)
+            runtime_hooks.append(hook_report)
+        else:
+            source=read(ROOT/'host/klippy/extras'/name);compile(source,name,'exec')
+            if installed is not None and installed!=source:
+                raise ValueError('Unknown installed optional runtime '+name+'; refusing to overwrite')
         desired[target]=source
     before_unit=old(UNIT)
     if before_unit is not None and not before_unit.startswith(MARKER.encode()):raise ValueError('Unowned m300-lll.service')
@@ -218,7 +216,7 @@ def main(argv=None):
     originals={k:old(k) for k in desired}
     changes={k:v for k,v in desired.items() if originals[k]!=v}
     print(json.dumps(dict(status='PLAN_LLL_TRIAL',mode=a.mode,serial=str(port) if port else None,
-                          **report,files=[str(k) for k in changes],mcu_flashed=False),indent=2),flush=True)
+                          **report,runtime_hooks=runtime_hooks,files=[str(k) for k in changes],mcu_flashed=False),indent=2),flush=True)
     if not a.apply:return
     if port is not None and not shutil.which('fuser'):raise ValueError('Install psmisc (fuser) before applying')
     old_active=active('m300-lll.service');old_enabled=enabled('m300-lll.service')
