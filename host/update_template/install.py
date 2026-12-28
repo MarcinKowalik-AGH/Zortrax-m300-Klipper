@@ -12,6 +12,7 @@ import glob
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -144,6 +145,105 @@ def already_included(config, settings, *, read_text=Path.read_text):
     return included
 
 
+def preserve_active_config(desired, config, original_tree, *, qualified_first_print_z=False):
+    """Protect installed Z and heater verification across include migrations.
+
+    Inspect only the active *planned* include graph, including files that will
+    be created on apply. Never modify calibration SAVE_CONFIG data or backups.
+    """
+    planned = {}
+    pending = [config.resolve()]
+    while pending:
+        path = pending.pop()
+        if path in planned:
+            continue
+        if len(planned) >= 128 or not path.is_relative_to(config.parent):
+            raise ValueError('Invalid planned configuration include: ' + str(path))
+        data = desired.get(path)
+        if data is None:
+            data = original_tree[path].encode() if path in original_tree else path.read_bytes()
+        planned[path] = data.decode()
+        for section, _ in profile.blocks(planned[path])[1]:
+            if not section.lower().startswith('include '):
+                continue
+            pattern = str((path.parent / section[8:].strip()).expanduser().resolve())
+            matches = {Path(p).resolve() for p in glob.glob(pattern)}
+            matches.update(p for p in desired if fnmatch.fnmatchcase(str(p), pattern))
+            if not matches and not any(c in pattern for c in '*?['):
+                raise ValueError('Missing planned configuration include: ' + pattern)
+            pending.extend(sorted(matches))
+
+    def locate(tree, section):
+        entries = [(p, b) for p, t in tree.items() for n, b in profile.blocks(t)[1]
+                   if n.lower() == section]
+        if len(entries) > 1:
+            raise ValueError('Ambiguous active configuration section: ' + section)
+        return entries[0] if entries else (None, '')
+
+    def set_value(section, key, value):
+        path, block = locate(planned, section)
+        if path is None:
+            raise ValueError('Update would remove active section: ' + section)
+        prefix, chunks, saved = profile.blocks(planned[path])
+        planned[path] = prefix + ''.join(
+            profile.set_option(b, key, value) if n.lower() == section else b
+            for n, b in chunks) + saved
+        desired[path] = planned[path].encode()
+
+    def number(value, label):
+        try:
+            result = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError('Invalid numeric configuration: ' + label) from exc
+        if not math.isfinite(result):
+            raise ValueError('Invalid numeric configuration: ' + label)
+        return result
+
+    # Preserve explicitly installed verification settings, not a global ten
+    # minute default: other printers may heat normally and need faster checks.
+    protected = {s: ('check_gain_time', 'heating_gain', 'hysteresis', 'max_error')
+                 for s in ('verify_heater heater_bed', 'verify_heater extruder')}
+    if not qualified_first_print_z:
+        protected.update({'stepper_z': ('position_min',),
+                          'm300_calibration': ('safe_z', 'probe_search_margin')})
+    for section, keys in protected.items():
+        _, previous = locate(original_tree, section)
+        for key in keys:
+            old = profile.option(previous, key)
+            if old is not None:
+                _, after = locate(planned, section)
+                new = profile.option(after, key)
+                if new is None or number(old, section+'.'+key) != number(new, section+'.'+key):
+                    set_value(section, key, old)
+
+    _, z = locate(planned, 'stepper_z')
+    _, cal = locate(planned, 'm300_calibration')
+    _, motion = locate(planned, 'm300_motion')
+    _, mcu = locate(planned, 'm300_mcu')
+    native = (profile.option(motion, 'mode', '').lower() == 'native' or
+              profile.option(mcu, 'native_control', '').lower() in ('true', '1', 'yes', 'on'))
+    if not (z and cal and native):
+        return
+    z_min = number(profile.option(z, 'position_min', '0'), 'stepper_z.position_min')
+    safe_z = number(profile.option(cal, 'safe_z'), 'm300_calibration.safe_z')
+    margin = number(profile.option(cal, 'probe_search_margin'), 'm300_calibration.probe_search_margin')
+    approach = number(profile.option(cal, 'approach_distance'), 'm300_calibration.approach_distance')
+    # Match the native calibration connect check; do not change Z travel limits.
+    required = max(safe_z + margin, safe_z + margin - z_min)
+    if not qualified_first_print_z:
+        _, previous = locate(original_tree, 'm300_calibration')
+        old = profile.option(previous, 'approach_distance')
+        if old is not None:
+            required = max(required, number(old, 'm300_calibration.approach_distance'))
+    if approach < required:
+        # Only auto-correct the known, qualified -0.5 mm profile; other
+        # geometries must be reviewed rather than silently extending probing.
+        if (z_min, safe_z, margin, required) != (-0.5, 5., 1., 6.5):
+            raise ValueError('M300 calibration approach_distance must cover safe_z plus '
+                             'probe search margin and position_min; review geometry')
+        set_value('m300_calibration', 'approach_distance', '6.5')
+
+
 def plan(root, config, *, organize_config=False, thermal_305105=False, qualified_first_print_z=False):
     root, config = root.resolve(), config.resolve()
     check_api(root)
@@ -269,6 +369,7 @@ def plan(root, config, *, organize_config=False, thermal_305105=False, qualified
         m300_thermal_config.apply_to_plan(desired, config, tree)
     if qualified_first_print_z:
         m300_first_print_config.apply_to_plan(desired, config, tree)
+    preserve_active_config(desired, config, tree, qualified_first_print_z=qualified_first_print_z)
     changes = []
     for path, data in desired.items():
         installed = snapshot(path)
