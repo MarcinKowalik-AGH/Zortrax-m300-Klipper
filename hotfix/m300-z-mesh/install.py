@@ -94,22 +94,44 @@ def plan(root):
     require_option(block, 'step_pin', 'PB7')
     require_option(block, 'endstop_pin', 'probe:z_virtual_endstop')
     require_option(block, 'position_max', '300')
-    found = [(i, OPTION.fullmatch(line.rstrip('\r\n'))) for i, line in enumerate(files[path][1]) if start<i<stop]
-    opts = [(i,m) for i,m in found if m]
-    if len(opts) != 1:
-        raise ValueError('Expected exactly one [stepper_z] position_min')
-    i, match = opts[0]
-    old_value = float(match.group(2).strip())
-    if old_value == Z_MIN:
-        return {}
-    if old_value != 0:
-        raise ValueError(f'Existing Z minimum {old_value:g} is not the inspected zero limit; review manually')
-    raw, lines = files[path]
-    lines = list(lines)
-    old_line = lines[i]
-    newline = '\r\n' if old_line.endswith('\r\n') else '\n' if old_line.endswith('\n') else ''
-    lines[i] = match.group(1) + str(Z_MIN) + match.group(3) + newline
-    return {path:(raw, ''.join(lines).encode('utf-8'))}
+    _, _, _, calibration = section_block(files, sections, 'm300_calibration')
+    require_option(calibration, 'safe_z', '5')
+    require_option(calibration, 'probe_search_margin', '1')
+    # The current native G28 has been working with 5 mm release. Retain it;
+    # do not reapply the historical 2 mm release option just to fix printing.
+    # Guard against SAVE_CONFIG shadowing either changed option.
+    for pp,(raw,_) in files.items():
+        section = None
+        for l in raw.decode('utf-8').splitlines():
+            if not l.startswith('#*#'):
+                continue
+            decoded = l[3:].strip()
+            header = HEADER.fullmatch(decoded)
+            if header:
+                section = header.group(1).strip()
+            if ((section == 'stepper_z' and re.match(r'^position_min\s*[:=]', decoded, re.I)) or
+                    (section == 'm300_calibration' and re.match(r'^approach_distance\s*[:=]', decoded, re.I))):
+                raise ValueError(f'SAVE_CONFIG conflicts with qualified Z option in {pp}')
+    changes = {pp:list(lines) for pp,(_,lines) in files.items()}
+    for key, option, baseline, target in [('stepper_z','position_min',0.,Z_MIN),
+                                          ('m300_calibration','approach_distance',6.,6.5)]:
+        pp, start, stop, block = section_block(files, sections, key)
+        regex = re.compile(r'^(\s*'+re.escape(option)+r'\s*[:=]\s*)([^#;\r\n]*?)(\s*(?:[#;].*)?)$', re.I)
+        opts = [(k,match) for k, line in enumerate(files[pp][1]) if start<k<stop
+                and (match:=regex.fullmatch(line.rstrip('\r\n')))]
+        if len(opts) != 1:
+            raise ValueError(f'Expected exactly one [{key}] {option}')
+        index, match = opts[0]
+        old_value = float(match.group(2).strip())
+        if old_value == target:
+            continue
+        if old_value != baseline:
+            raise ValueError(f'Existing {option} {old_value:g} is a custom value; review manually')
+        old_line = changes[pp][index]
+        newline = '\r\n' if old_line.endswith('\r\n') else '\n' if old_line.endswith('\n') else ''
+        changes[pp][index] = match.group(1)+str(target)+match.group(3)+newline
+    return {pp:(files[pp][0], ''.join(lines).encode('utf-8')) for pp,lines in changes.items()
+            if files[pp][0] != ''.join(lines).encode('utf-8')}
 
 
 def idle_check(url):
