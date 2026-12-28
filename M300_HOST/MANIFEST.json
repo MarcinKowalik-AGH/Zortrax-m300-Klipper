@@ -6,7 +6,7 @@
   "VERIFY.py": "b54decb6b232d9924c6d34c74cb0142aeefbbc6c4690cddfa7cc1a2eed579746",
   "check-zcode.py": "c64bd24dc45850ebcbf38d7a04d03202092be64c79a82b30d8cd62d7301761ad",
   "core/gcode.py": "96c109eb7c070e23a95b48ff2121eb5512e4d92d914653d9bd106e9b20cdedbf",
-  "install.py": "c7c220e41acab79394e1aaa5025260cb8b2b91a4a7cd2ce396b859a8459b8984",
+  "install.py": "e7cd75c401ae0bbebbda3d911071f0e343f1c78ae22b791d3e9fd47922ffcd3c",
   "legacy/m300_tests.cfg": "dd2e4f066f18315af67ee38190a8b812cfb7b4dcad681937bc8210e478836071",
   "m300_first_print_config.py": "50b99cf291c52c5011fafe513c8ce09fadd8fcb6e35619a8c95cc8cee5922384",
   "m300_profile.py": "eb83e98641d937cb0376f20dffcb44fe78c5f0c530709762bb6e261d262c9533",
